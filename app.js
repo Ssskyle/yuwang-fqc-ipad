@@ -1,7 +1,7 @@
 ﻿(function () {
   "use strict";
 
-  const APP_VERSION = "2026.08.10.3";
+  const APP_VERSION = "2026.08.10.4";
   const MAX_RECORDS = 50;
   const MAX_PHOTOS = 6;
   const MAX_BATCH_PHOTO_BYTES = 24 * 1024 * 1024;
@@ -472,7 +472,10 @@
         const restore = document.createElement("button"); restore.type="button"; restore.textContent="恢复"; restore.addEventListener("click",()=>restoreRecord(record)); actions.appendChild(restore);
       } else {
         const edit = document.createElement("button"); edit.type="button"; edit.textContent="修改"; edit.addEventListener("click",()=>editRecord(record)); actions.appendChild(edit);
-        if (abnormal) { const share=document.createElement("button"); share.type="button"; share.textContent="分享"; share.addEventListener("click",()=>shareRecord(record)); actions.appendChild(share); }
+        if (abnormal) {
+          const share=document.createElement("button"); share.type="button"; share.textContent="反馈"; share.addEventListener("click",()=>shareRecord(record)); actions.appendChild(share);
+          const copy=document.createElement("button"); copy.type="button"; copy.textContent="复制说明"; copy.addEventListener("click",()=>copyRecordSummary(record)); actions.appendChild(copy);
+        }
         const cancel=document.createElement("button"); cancel.type="button"; cancel.className="danger"; cancel.textContent="作废"; cancel.addEventListener("click",()=>voidRecord(record)); actions.appendChild(cancel);
       }
       ui.recordList.appendChild(card);
@@ -489,14 +492,81 @@
     const area = document.createElement("textarea"); area.value=text; document.body.appendChild(area); area.select(); document.execCommand("copy"); area.remove();
   }
 
+  async function copyRecordSummary(record) {
+    await copyText(abnormalSummary(record));
+    await audit("复制异常说明", record.id, "微信群文字摘要");
+    showToast("异常说明已复制，可在微信群粘贴", 4000);
+  }
+
+  function canvasLines(context, value, maxWidth) {
+    const characters = Array.from(String(value || "无"));
+    const lines = [];
+    let line = "";
+    characters.forEach(character => {
+      const candidate = line + character;
+      if (line && context.measureText(candidate).width > maxWidth) { lines.push(line); line = character; }
+      else line = candidate;
+    });
+    if (line) lines.push(line);
+    return lines.length ? lines : ["无"];
+  }
+
+  async function feedbackCard(record, photoCount) {
+    const rate = record.inspectionQty ? (record.defectQty / record.inspectionQty * 100).toFixed(2) : "0.00";
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    const width = 1200;
+    const lines = [
+      `日期 / 班别：${state.batch.date} ${state.batch.shift}`,
+      `产品：${record.productName}`,
+      `料号：${record.partNo}`,
+      `发现环节：${record.stage}`,
+      `检验 / 不良：${record.inspectionQty} / ${record.defectQty}（${rate}%）`,
+      `不良原因：${record.defectReason}`,
+      `责任部门：${record.department}`,
+      `处理情况：${record.handling}`,
+      `备注：${record.notes || "无"}`,
+      `终检员：${state.batch.inspector}    现场照片：${photoCount} 张`,
+      `记录 ID：${record.id}`
+    ];
+    canvas.width = width;
+    context.font = "34px -apple-system, BlinkMacSystemFont, 'Microsoft YaHei', sans-serif";
+    const wrapped = lines.map(line => canvasLines(context, line, width - 128));
+    const lineHeight = 54;
+    const height = 202 + wrapped.reduce((total, item) => total + item.length * lineHeight + 28, 0) + 40;
+    canvas.height = height;
+    context.fillStyle = "#FFFFFF";
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = "#B42318";
+    context.fillRect(0, 0, width, 154);
+    context.fillStyle = "#FFFFFF";
+    context.font = "bold 54px -apple-system, BlinkMacSystemFont, 'Microsoft YaHei', sans-serif";
+    context.fillText("终检异常反馈", 56, 68);
+    context.font = "30px -apple-system, BlinkMacSystemFont, 'Microsoft YaHei', sans-serif";
+    context.fillText("请责任部门确认、处理并回复", 56, 118);
+    context.font = "34px -apple-system, BlinkMacSystemFont, 'Microsoft YaHei', sans-serif";
+    let y = 202;
+    wrapped.forEach((item, index) => {
+      const blockHeight = item.length * lineHeight + 28;
+      context.fillStyle = index % 2 ? "#F8FAFC" : "#FFF7F5";
+      context.fillRect(40, y - 40, width - 80, blockHeight + 14);
+      context.fillStyle = "#17202A";
+      item.forEach(line => { context.fillText(line, 64, y); y += lineHeight; });
+      y += 28;
+    });
+    return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("异常说明图生成失败")), "image/jpeg", 0.92));
+  }
+
   async function shareRecord(record) {
     const text = abnormalSummary(record);
     const photos = await FqcDb.photosForRecord(record.id);
-    const files = photos.map((photo,index)=>new File([photo.blob], `${record.partNo}_照片${index+1}.jpg`, {type:"image/jpeg"}));
+    // iPad/WeChat may drop shared text when image files are included. Keep the explanation as the first image.
+    const card = await feedbackCard(record, photos.length);
+    const files = [new File([card], `${record.partNo}_异常说明.jpg`, {type:"image/jpeg"}), ...photos.map((photo,index)=>new File([photo.blob], `${record.partNo}_照片${index+1}.jpg`, {type:"image/jpeg"}))];
     try {
-      if (navigator.share && (!files.length || !navigator.canShare || navigator.canShare({files}))) {
-        await navigator.share({title:"终检异常", text, files});
-        await audit("分享异常", record.id, `照片${files.length}张`);
+      if (navigator.share && (!navigator.canShare || navigator.canShare({files}))) {
+        await navigator.share({title:"终检异常反馈", text:"终检异常反馈，请先查看第一张说明图。", files});
+        await audit("分享异常", record.id, `说明图+照片${photos.length}张`);
       } else {
         await copyText(text);
         showToast("异常摘要已复制，请在微信群粘贴并添加照片", 5000);
