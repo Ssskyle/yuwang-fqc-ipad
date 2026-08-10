@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+  <meta name="theme-color" content="#1f4d3a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="裕旺终检">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <title>裕旺终检</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="assets/icon-192.png">
+  <link rel="icon" href="assets/icon-192.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <img src="assets/icon-192.png" alt="" width="42" height="42">
+      <div><h1>裕旺终检</h1><span id="appStatus">本机数据</span></div>
+    </div>
+    <div class="header-actions">
+      <span id="networkState" class="state-badge">离线可用</span>
+      <button id="settingsButton" class="icon-button" type="button" title="设置与备份" aria-label="设置与备份"><i data-lucide="settings"></i></button>
+    </div>
+  </header>
+
+  <section id="setupGate" class="setup-gate" hidden>
+    <div class="setup-panel">
+      <img src="assets/icon-192.png" alt="" width="72" height="72">
+      <h2>导入终检主数据</h2>
+      <p>请选择负责人私下发送的主数据包。</p>
+      <button id="setupImportButton" class="primary-button" type="button"><i data-lucide="folder-open"></i>选择主数据包</button>
+      <input id="setupImportInput" type="file" accept=".fqcdata,application/json" hidden>
+      <output id="setupError" class="form-error"></output>
+    </div>
+  </section>
+
+  <main id="appMain" hidden>
+    <section class="batch-bar" aria-label="当前批次">
+      <div class="batch-field"><label for="batchDate">日期</label><input id="batchDate" type="date"></div>
+      <div class="batch-field"><label for="batchShift">班别</label><select id="batchShift"><option value="">请选择</option></select></div>
+      <div class="batch-field inspector-field"><label for="batchInspector">终检员</label><input id="batchInspector" type="text" maxlength="30" autocomplete="name"></div>
+      <div class="batch-id"><span>当前批次</span><strong id="batchLabel">未开始</strong></div>
+      <button id="newBatchButton" class="secondary-button" type="button"><i data-lucide="plus"></i>新批次</button>
+      <button id="exportButton" class="primary-button" type="button"><i data-lucide="file-down"></i>导出Excel</button>
+    </section>
+
+    <div class="workspace">
+      <form id="recordForm" class="entry-panel" novalidate>
+        <div class="panel-heading">
+          <div><span class="eyebrow">终检记录</span><h2 id="formTitle">新增记录</h2></div>
+          <button id="resetButton" class="icon-button" type="button" title="清空当前输入" aria-label="清空当前输入"><i data-lucide="rotate-ccw"></i></button>
+        </div>
+
+        <div class="entry-grid">
+          <div class="field product-field">
+            <label for="productSearch">产品名称或料号</label>
+            <div class="search-input"><i data-lucide="search"></i><input id="productSearch" type="search" autocomplete="off" placeholder="输入品名、料号或系列"></div>
+            <div id="productOptions" class="suggestions" hidden></div>
+            <div id="selectedProduct" class="selected-product" hidden></div>
+          </div>
+
+          <div class="field"><label for="stage">发现环节</label><select id="stage"><option value="">请选择</option></select></div>
+          <div class="field"><label for="inspectionQty">检验数量</label><input id="inspectionQty" type="number" inputmode="numeric" min="1" step="1"></div>
+          <div class="field"><label for="defectQty">不良数量</label><input id="defectQty" type="number" inputmode="numeric" min="0" step="1" value="0"></div>
+          <div class="rate-field"><span>不良比例</span><strong id="defectRate">0.00%</strong></div>
+        </div>
+
+        <section id="abnormalSection" class="abnormal-section" hidden>
+          <div class="section-label"><i data-lucide="triangle-alert"></i>异常信息</div>
+          <div class="entry-grid abnormal-grid">
+            <div class="field"><label for="defectReason">不良原因</label><select id="defectReason"><option value="">请选择</option></select></div>
+            <div class="field"><label for="department">责任部门</label><select id="department"><option value="">请选择</option></select></div>
+            <div class="field span-2"><label for="handling">处理情况</label><textarea id="handling" maxlength="300" rows="2"></textarea></div>
+            <div class="field"><label for="operator">操作员</label><input id="operator" type="text" maxlength="30"></div>
+            <div class="field"><label for="machine">机台编号</label><input id="machine" type="text" maxlength="30"></div>
+          </div>
+        </section>
+
+        <section class="photo-section">
+          <div class="section-label"><i data-lucide="images"></i>本记录照片 <span id="photoCount">0/6</span></div>
+          <div id="photoGrid" class="photo-grid">
+            <button id="addPhotoButton" class="add-photo" type="button" title="拍照或从相册选择">
+              <i data-lucide="plus"></i><span>添加照片</span>
+            </button>
+          </div>
+          <input id="photoInput" type="file" accept="image/*" multiple hidden>
+          <input id="replacePhotoInput" type="file" accept="image/*" hidden>
+        </section>
+
+        <div class="field notes-field"><label for="notes">备注</label><input id="notes" type="text" maxlength="250"></div>
+        <output id="formError" class="form-error"></output>
+        <div class="form-actions">
+          <button id="saveRecordButton" class="primary-button save-button" type="submit"><i data-lucide="save"></i>保存记录</button>
+        </div>
+      </form>
+
+      <aside class="records-panel">
+        <div class="panel-heading records-heading">
+          <div><span class="eyebrow">本批记录</span><h2><span id="recordCount">0</span> 条</h2></div>
+          <button id="shareLatestButton" class="icon-button" type="button" title="分享最近异常" aria-label="分享最近异常"><i data-lucide="share-2"></i></button>
+        </div>
+        <div class="record-tools">
+          <div class="search-input"><i data-lucide="search"></i><input id="recordSearch" type="search" placeholder="查品名或料号"></div>
+          <select id="recordFilter" aria-label="记录状态"><option value="all">全部</option><option value="active">有效</option><option value="abnormal">异常</option><option value="void">已作废</option></select>
+        </div>
+        <div id="recordList" class="record-list"></div>
+      </aside>
+    </div>
+  </main>
+
+  <dialog id="photoDialog" class="photo-dialog">
+    <div class="dialog-heading"><strong id="photoDialogTitle">照片</strong><button id="closePhotoDialog" class="icon-button" type="button" aria-label="关闭"><i data-lucide="x"></i></button></div>
+    <img id="photoDialogImage" alt="终检照片">
+  </dialog>
+
+  <dialog id="settingsDialog" class="settings-dialog">
+    <div class="dialog-heading"><strong>设置与数据</strong><button id="closeSettingsButton" class="icon-button" type="button" aria-label="关闭"><i data-lucide="x"></i></button></div>
+    <div class="settings-content">
+      <section><span>主数据版本</span><strong id="masterVersion">未导入</strong><button id="updateMasterButton" class="secondary-button" type="button"><i data-lucide="refresh-cw"></i>更新主数据</button></section>
+      <section><span>本机备份</span><strong id="storageSummary">0 条记录</strong><div class="settings-actions"><button id="backupButton" class="secondary-button" type="button"><i data-lucide="archive"></i>导出备份</button><button id="restoreButton" class="secondary-button" type="button"><i data-lucide="archive-restore"></i>恢复备份</button></div></section>
+      <section><span>程序版本</span><strong id="appVersion">2026.08.10.2</strong><button id="updateAppButton" class="secondary-button" type="button"><i data-lucide="download"></i>检查更新</button></section>
+    </div>
+    <input id="masterUpdateInput" type="file" accept=".fqcdata,application/json" hidden>
+    <input id="restoreInput" type="file" accept=".fqcbackup,application/zip" hidden>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="vendor/jszip.min.js"></script>
+  <script src="vendor/lucide.min.js"></script>
+  <script src="db.js"></script>
+  <script src="xlsx-export.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

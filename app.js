@@ -1,0 +1,664 @@
+(function () {
+  "use strict";
+
+  const APP_VERSION = "2026.08.10.2";
+  const MAX_RECORDS = 50;
+  const MAX_PHOTOS = 6;
+  const MAX_BATCH_PHOTO_BYTES = 24 * 1024 * 1024;
+  const DRAFT_KEY = "activeDraft";
+
+  const state = {
+    master: null,
+    batch: null,
+    records: [],
+    editingId: "",
+    selectedProduct: null,
+    pendingPhotos: [],
+    replacePhotoId: "",
+    correctionReason: "",
+    photoUrls: [],
+    draftTimer: 0
+  };
+
+  const $ = id => document.getElementById(id);
+  const ui = {
+    setupGate: $("setupGate"), appMain: $("appMain"), setupError: $("setupError"), setupImportInput: $("setupImportInput"),
+    batchDate: $("batchDate"), batchShift: $("batchShift"), batchInspector: $("batchInspector"), batchLabel: $("batchLabel"),
+    form: $("recordForm"), formTitle: $("formTitle"), productSearch: $("productSearch"), productOptions: $("productOptions"), selectedProduct: $("selectedProduct"),
+    stage: $("stage"), inspectionQty: $("inspectionQty"), defectQty: $("defectQty"), defectRate: $("defectRate"), abnormalSection: $("abnormalSection"),
+    defectReason: $("defectReason"), department: $("department"), handling: $("handling"), operator: $("operator"), machine: $("machine"), notes: $("notes"),
+    photoGrid: $("photoGrid"), photoCount: $("photoCount"), photoInput: $("photoInput"), replacePhotoInput: $("replacePhotoInput"), formError: $("formError"),
+    recordSearch: $("recordSearch"), recordFilter: $("recordFilter"), recordList: $("recordList"), recordCount: $("recordCount"),
+    toast: $("toast"), settingsDialog: $("settingsDialog"), masterVersion: $("masterVersion"), storageSummary: $("storageSummary"),
+    masterUpdateInput: $("masterUpdateInput"), restoreInput: $("restoreInput"), photoDialog: $("photoDialog"), photoDialogImage: $("photoDialogImage"), photoDialogTitle: $("photoDialogTitle")
+  };
+
+  function iconRefresh() {
+    if (window.lucide) window.lucide.createIcons({attrs:{"stroke-width":2}});
+  }
+
+  function localDate(date) {
+    const offset = date.getTimezoneOffset() * 60000;
+    return new Date(date.getTime() - offset).toISOString().slice(0, 10);
+  }
+
+  function makeId(prefix) {
+    const bytes = new Uint8Array(4);
+    crypto.getRandomValues(bytes);
+    return `${prefix}-${Array.from(bytes, value => value.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+  }
+
+  async function sha256(input) {
+    const buffer = input instanceof ArrayBuffer ? input : await input.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("").toUpperCase();
+  }
+
+  function showToast(message, timeout) {
+    ui.toast.textContent = message;
+    ui.toast.hidden = false;
+    clearTimeout(showToast.timer);
+    showToast.timer = setTimeout(() => { ui.toast.hidden = true; }, timeout || 3000);
+  }
+
+  function triggerDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+  }
+
+  function optionFill(select, values) {
+    select.length = 1;
+    values.forEach(value => select.add(new Option(value, value)));
+  }
+
+  async function validateMasterPackage(data) {
+    if (!data || data.schema !== "yuwang-fqc-master-v1" || !data.version || !data.payload || !data.integrity) throw new Error("主数据包格式不正确");
+    if (!Array.isArray(data.payload.products) || !data.payload.products.length) throw new Error("主数据包没有产品资料");
+    const productKeys = new Set();
+    data.payload.products.forEach(product => {
+      if (!product.name || !product.partNo || !product.series) throw new Error("主数据存在缺少品名、料号或系列的记录");
+      const key = `${product.name}|${product.partNo}`;
+      if (productKeys.has(key)) throw new Error(`主数据重复：${key}`);
+      productKeys.add(key);
+    });
+    const payloadBytes = new TextEncoder().encode(JSON.stringify(data.payload));
+    const actual = await sha256(payloadBytes.buffer);
+    if (actual !== String(data.integrity.sha256).toUpperCase()) throw new Error("主数据SHA-256校验失败");
+    return data;
+  }
+
+  async function importMasterFile(file) {
+    const data = await validateMasterPackage(JSON.parse(await file.text()));
+    await FqcDb.saveMaster(data);
+    state.master = data;
+    configureMasterOptions();
+    await renderSettings();
+    ui.setupGate.hidden = true;
+    ui.appMain.hidden = false;
+    showToast(`主数据 ${data.version} 已导入`);
+  }
+
+  function configureMasterOptions() {
+    const options = state.master.payload.options;
+    optionFill(ui.batchShift, options.shifts || ["白班", "夜班"]);
+    optionFill(ui.stage, options.stages || []);
+    optionFill(ui.defectReason, options.defectReasons || []);
+    optionFill(ui.department, options.departments || []);
+  }
+
+  function searchProducts(query) {
+    const text = String(query || "").trim().toLowerCase();
+    return state.master.payload.products.filter(product => {
+      if (!text) return true;
+      return product.name.toLowerCase().includes(text) || product.partNo.toLowerCase().includes(text) || product.series.toLowerCase().includes(text);
+    }).slice(0, 12);
+  }
+
+  function renderProductOptions() {
+    const matches = searchProducts(ui.productSearch.value);
+    ui.productOptions.innerHTML = "";
+    if (!matches.length) {
+      const empty = document.createElement("div");
+      empty.className = "suggestion";
+      empty.textContent = "未找到受控产品";
+      ui.productOptions.appendChild(empty);
+    } else {
+      matches.forEach(product => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "suggestion";
+        button.innerHTML = `<strong></strong><span></span>`;
+        button.querySelector("strong").textContent = product.name;
+        button.querySelector("span").textContent = `${product.partNo} | ${product.series}`;
+        button.addEventListener("click", () => selectProduct(product));
+        ui.productOptions.appendChild(button);
+      });
+    }
+    ui.productOptions.hidden = false;
+  }
+
+  function selectProduct(product) {
+    state.selectedProduct = product;
+    ui.productSearch.value = product.name;
+    ui.productOptions.hidden = true;
+    const references = state.master.payload.processReferences || [];
+    const preview = references.slice(0, 5).map(item => `${item.process}：${item.issue}`).join("；");
+    ui.selectedProduct.innerHTML = `<strong></strong><span></span>${references.length ? '<details><summary>前工序参考（只读）</summary><p></p></details>' : ""}`;
+    ui.selectedProduct.querySelector("strong").textContent = product.partNo;
+    ui.selectedProduct.querySelector("span").textContent = ` | ${product.series}`;
+    const paragraph = ui.selectedProduct.querySelector("p");
+    if (paragraph) paragraph.textContent = preview + (references.length > 5 ? "；更多内容保存在主数据包" : "");
+    ui.selectedProduct.hidden = false;
+    saveDraftSoon();
+  }
+
+  function updateDefectState() {
+    const inspected = Number(ui.inspectionQty.value) || 0;
+    const defects = Number(ui.defectQty.value) || 0;
+    ui.defectRate.textContent = inspected > 0 ? `${(defects / inspected * 100).toFixed(2)}%` : "0.00%";
+    ui.abnormalSection.hidden = defects <= 0;
+    ui.form.classList.toggle("has-abnormal", defects > 0);
+    saveDraftSoon();
+  }
+
+  async function ensureBatch() {
+    if (state.batch) return state.batch;
+    const date = ui.batchDate.value;
+    const shift = ui.batchShift.value;
+    const inspector = ui.batchInspector.value.trim();
+    if (!date || !shift || !inspector) throw new Error("请先选择日期、班别并填写终检员");
+    const now = new Date();
+    const shiftCode = shift === "白班" ? "D" : "N";
+    const id = `FQC-B${date.replace(/-/g, "")}-${shiftCode}-${String(now.getHours()).padStart(2,"0")}${String(now.getMinutes()).padStart(2,"0")}-${makeId("X").slice(-4)}`;
+    state.batch = {id, date, shift, inspector, status:"active", locked:false, createdAt:now.toISOString(), exportRevision:0};
+    await FqcDb.saveBatch(state.batch);
+    lockBatchHeader();
+    return state.batch;
+  }
+
+  function lockBatchHeader() {
+    const locked = Boolean(state.batch && state.records.length);
+    ui.batchDate.disabled = locked;
+    ui.batchShift.disabled = locked;
+    ui.batchInspector.disabled = locked;
+    ui.batchLabel.textContent = state.batch ? state.batch.id : "未开始";
+  }
+
+  async function startNewBatch() {
+    if (state.batch && state.records.length && !state.batch.exportedAt) {
+      if (!confirm("当前批次尚未导出。仍要结束并开始新批次吗？")) return;
+    }
+    if (state.batch) {
+      state.batch.status = "closed";
+      state.batch.closedAt = new Date().toISOString();
+      await FqcDb.saveBatch(state.batch);
+    }
+    state.batch = null;
+    state.records = [];
+    await FqcDb.setMeta("activeBatchId", "");
+    resetForm(true);
+    ui.batchDate.disabled = false;
+    ui.batchShift.disabled = false;
+    ui.batchInspector.disabled = false;
+    ui.batchDate.value = localDate(new Date());
+    ui.batchLabel.textContent = "未开始";
+    renderRecords();
+    showToast("已准备新批次");
+  }
+
+  async function audit(action, recordId, reason) {
+    if (!state.batch) return;
+    await FqcDb.saveAudit({id:makeId("AUD"), recordId:recordId || "", batchId:state.batch.id, action, at:new Date().toISOString(), reason:reason || ""});
+  }
+
+  function draftPhotoOwner() { return `DRAFT:${state.batch ? state.batch.id : "NEW"}`; }
+
+  async function loadImage(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.decoding = "async";
+      image.src = url;
+      await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = () => reject(new Error("iPad无法读取该图片")); });
+      return image;
+    } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  }
+
+  function canvasBlob(canvas, quality) {
+    return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("照片压缩失败")), "image/jpeg", quality));
+  }
+
+  async function compressPhoto(file) {
+    if (!file || !String(file.type || "").startsWith("image/")) throw new Error("请选择照片文件");
+    const image = await loadImage(file);
+    let scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
+    let width = Math.max(1, Math.round(image.naturalWidth * scale));
+    let height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d", {alpha:false});
+    let quality = .78;
+    let blob;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      canvas.width = width;
+      canvas.height = height;
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, width, height);
+      context.drawImage(image, 0, 0, width, height);
+      blob = await canvasBlob(canvas, quality);
+      if (blob.size <= 700 * 1024) break;
+      quality = Math.max(.58, quality - .07);
+      if (attempt >= 2) { width = Math.round(width * .86); height = Math.round(height * .86); }
+    }
+    return blob;
+  }
+
+  async function currentBatchPhotoBytes() {
+    if (!state.batch) return state.pendingPhotos.reduce((sum, photo) => sum + photo.blob.size, 0);
+    const photos = await FqcDb.photosForBatch(state.batch.id);
+    return photos.reduce((sum, photo) => sum + (photo.blob ? photo.blob.size : 0), 0);
+  }
+
+  async function addPhotoFiles(files) {
+    if (!files.length) return;
+    if (state.pendingPhotos.length + files.length > MAX_PHOTOS) { showToast(`每条记录最多${MAX_PHOTOS}张照片`); return; }
+    await ensureBatch();
+    for (const file of files) {
+      const blob = await compressPhoto(file);
+      const used = await currentBatchPhotoBytes();
+      if (used + blob.size > MAX_BATCH_PHOTO_BYTES) throw new Error("本批照片容量已达上限，请先保存并导出当前批次");
+      const existing = state.replacePhotoId ? state.pendingPhotos.find(photo => photo.id === state.replacePhotoId) : null;
+      const photo = existing || {id:makeId("PHOTO"), batchId:state.batch.id, recordId:state.editingId || draftPhotoOwner(), sequence:state.pendingPhotos.length + 1, type:"现场照片", addedAt:new Date().toISOString()};
+      photo.blob = blob;
+      photo.sha256 = await sha256(blob);
+      photo.originalName = file.name || "iPad照片";
+      if (!existing) state.pendingPhotos.push(photo);
+      await FqcDb.savePhoto(photo);
+      if (state.replacePhotoId) { state.replacePhotoId = ""; break; }
+    }
+    await renderPhotos();
+    saveDraftSoon();
+  }
+
+  function clearPhotoUrls() {
+    state.photoUrls.forEach(url => URL.revokeObjectURL(url));
+    state.photoUrls = [];
+  }
+
+  async function renderPhotos() {
+    clearPhotoUrls();
+    ui.photoGrid.querySelectorAll(".photo-tile").forEach(node => node.remove());
+    const addButton = $("addPhotoButton");
+    for (const photo of state.pendingPhotos.slice().sort((a,b)=>a.sequence-b.sequence)) {
+      const tile = document.createElement("div");
+      tile.className = "photo-tile";
+      const url = URL.createObjectURL(photo.blob);
+      state.photoUrls.push(url);
+      tile.innerHTML = `<button class="preview" type="button" aria-label="查看照片"><img alt="终检照片"></button><div class="photo-actions"><button class="replace" type="button" title="替换照片"><i data-lucide="refresh-cw"></i></button><button class="remove" type="button" title="删除照片"><i data-lucide="trash-2"></i></button></div>`;
+      tile.querySelector("img").src = url;
+      tile.querySelector(".preview").addEventListener("click", () => openPhoto(photo));
+      tile.querySelector(".replace").addEventListener("click", () => { state.replacePhotoId = photo.id; ui.replacePhotoInput.click(); });
+      tile.querySelector(".remove").addEventListener("click", () => removePhoto(photo));
+      ui.photoGrid.insertBefore(tile, addButton);
+    }
+    addButton.hidden = state.pendingPhotos.length >= MAX_PHOTOS;
+    ui.photoCount.textContent = `${state.pendingPhotos.length}/${MAX_PHOTOS}`;
+    iconRefresh();
+  }
+
+  function openPhoto(photo) {
+    const url = URL.createObjectURL(photo.blob);
+    ui.photoDialogImage.src = url;
+    ui.photoDialogImage.onload = () => URL.revokeObjectURL(url);
+    ui.photoDialogTitle.textContent = `照片 ${photo.sequence}`;
+    ui.photoDialog.showModal();
+  }
+
+  async function removePhoto(photo) {
+    if (!confirm("删除这张照片？")) return;
+    state.pendingPhotos = state.pendingPhotos.filter(item => item.id !== photo.id);
+    state.pendingPhotos.forEach((item,index)=>{item.sequence=index+1; FqcDb.savePhoto(item);});
+    await FqcDb.deletePhoto(photo.id);
+    if (state.editingId) await audit("删除照片", state.editingId, photo.id);
+    await renderPhotos();
+    saveDraftSoon();
+  }
+
+  function validateRecord() {
+    const inspectionQty = Number(ui.inspectionQty.value);
+    const defectQty = Number(ui.defectQty.value);
+    if (!state.selectedProduct) return "请选择受控产品";
+    if (!ui.stage.value) return "请选择发现环节";
+    if (!Number.isInteger(inspectionQty) || inspectionQty <= 0) return "检验数量必须是大于0的整数";
+    if (!Number.isInteger(defectQty) || defectQty < 0 || defectQty > inspectionQty) return "不良数量必须是0到检验数量之间的整数";
+    if (defectQty > 0) {
+      if (!ui.defectReason.value) return "异常记录必须选择不良原因";
+      if (!ui.department.value) return "异常记录必须选择责任部门";
+      if (!ui.handling.value.trim()) return "异常记录必须填写处理情况";
+      if (!state.pendingPhotos.length) return "异常记录至少添加1张照片";
+    }
+    return "";
+  }
+
+  function recordFromForm(batch, existing) {
+    const now = new Date().toISOString();
+    const nextSequence = existing ? existing.sequence : Math.max(0, ...state.records.map(record => record.sequence || 0)) + 1;
+    return {
+      id: existing ? existing.id : `${batch.id}-${String(nextSequence).padStart(3,"0")}`,
+      batchId: batch.id, sequence: nextSequence, status: existing ? existing.status : "active",
+      stage: ui.stage.value, series: state.selectedProduct.series, productName: state.selectedProduct.name, partNo: state.selectedProduct.partNo,
+      inspectionQty: Number(ui.inspectionQty.value), defectQty: Number(ui.defectQty.value), defectReason: Number(ui.defectQty.value) > 0 ? ui.defectReason.value : "",
+      operator: ui.operator.value.trim(), machine: ui.machine.value.trim(), department: Number(ui.defectQty.value) > 0 ? ui.department.value : "",
+      handling: Number(ui.defectQty.value) > 0 ? ui.handling.value.trim() : "", notes: ui.notes.value.trim(),
+      masterVersion: state.master.version, createdAt: existing ? existing.createdAt : now, updatedAt: now,
+      correctionReason: state.correctionReason || ""
+    };
+  }
+
+  async function saveRecord(event) {
+    event.preventDefault();
+    ui.formError.textContent = "";
+    try {
+      const batch = await ensureBatch();
+      const message = validateRecord();
+      if (message) throw new Error(message);
+      const existing = state.editingId ? await FqcDb.getRecord(state.editingId) : null;
+      if (!existing && state.records.length >= MAX_RECORDS) throw new Error(`每批最多${MAX_RECORDS}条，请先导出并开始新批次`);
+      const record = recordFromForm(batch, existing);
+      await FqcDb.saveRecord(record);
+      for (const photo of state.pendingPhotos) {
+        photo.recordId = record.id;
+        photo.batchId = batch.id;
+        await FqcDb.savePhoto(photo);
+      }
+      await audit(existing ? "修改记录" : "新增记录", record.id, state.correctionReason);
+      await FqcDb.setMeta(DRAFT_KEY, null);
+      state.records = await FqcDb.recordsForBatch(batch.id);
+      const abnormal = record.defectQty > 0;
+      resetForm(true);
+      lockBatchHeader();
+      renderRecords();
+      showToast(existing ? "记录已更新" : abnormal ? "异常记录已保存，可立即分享" : "正常记录已保存");
+    } catch (error) { ui.formError.textContent = error.message || "保存失败"; }
+  }
+
+  async function editRecord(record) {
+    if (state.batch.locked) {
+      const reason = prompt("该批次已经导出。请输入更正原因：", "");
+      if (!reason || !reason.trim()) { showToast("未填写更正原因，未进入修改"); return; }
+      state.correctionReason = reason.trim();
+    }
+    state.editingId = record.id;
+    state.selectedProduct = state.master.payload.products.find(product => product.name === record.productName && product.partNo === record.partNo) || {name:record.productName,partNo:record.partNo,series:record.series};
+    selectProduct(state.selectedProduct);
+    ui.stage.value = record.stage;
+    ui.inspectionQty.value = record.inspectionQty;
+    ui.defectQty.value = record.defectQty;
+    updateDefectState();
+    ui.defectReason.value = record.defectReason || "";
+    ui.department.value = record.department || "";
+    ui.handling.value = record.handling || "";
+    ui.operator.value = record.operator || "";
+    ui.machine.value = record.machine || "";
+    ui.notes.value = record.notes || "";
+    state.pendingPhotos = await FqcDb.photosForRecord(record.id);
+    ui.formTitle.textContent = "修改记录";
+    await renderPhotos();
+    document.querySelector(".entry-panel").scrollTo({top:0,behavior:"smooth"});
+  }
+
+  async function voidRecord(record) {
+    if (!confirm(`作废“${record.productName}”这条记录？`)) return;
+    const reason = prompt("请输入作废原因：", "");
+    if (!reason || !reason.trim()) { showToast("未填写原因，记录未作废"); return; }
+    record.status = "void";
+    record.voidedAt = new Date().toISOString();
+    record.voidReason = reason.trim();
+    record.updatedAt = record.voidedAt;
+    await FqcDb.saveRecord(record);
+    await audit("作废记录", record.id, reason.trim());
+    state.records = await FqcDb.recordsForBatch(state.batch.id);
+    renderRecords();
+  }
+
+  async function restoreRecord(record) {
+    if (!confirm(`恢复“${record.productName}”这条记录？`)) return;
+    record.status = "active";
+    record.restoredAt = new Date().toISOString();
+    record.updatedAt = record.restoredAt;
+    await FqcDb.saveRecord(record);
+    await audit("恢复记录", record.id, "");
+    state.records = await FqcDb.recordsForBatch(state.batch.id);
+    renderRecords();
+  }
+
+  function recordMatches(record) {
+    const query = ui.recordSearch.value.trim().toLowerCase();
+    const filter = ui.recordFilter.value;
+    if (query && !`${record.productName} ${record.partNo}`.toLowerCase().includes(query)) return false;
+    if (filter === "active" && record.status !== "active") return false;
+    if (filter === "abnormal" && !(record.status === "active" && record.defectQty > 0)) return false;
+    if (filter === "void" && record.status !== "void") return false;
+    return true;
+  }
+
+  function renderRecords() {
+    ui.recordList.innerHTML = "";
+    const records = state.records.slice().sort((a,b)=>b.sequence-a.sequence).filter(recordMatches);
+    ui.recordCount.textContent = String(state.records.length);
+    if (!records.length) {
+      ui.recordList.innerHTML = '<div class="empty-state">本批暂无符合条件的记录</div>';
+      return;
+    }
+    records.forEach(record => {
+      const card = document.createElement("article");
+      const abnormal = record.status === "active" && record.defectQty > 0;
+      card.className = `record-card${abnormal ? " abnormal" : ""}${record.status === "void" ? " void" : ""}`;
+      const rate = record.inspectionQty ? (record.defectQty / record.inspectionQty * 100).toFixed(2) : "0.00";
+      card.innerHTML = `<div class="record-main"><div><strong></strong><span></span></div><em class="status-tag"></em></div><div class="record-meta"></div><div class="record-actions"></div>`;
+      card.querySelector("strong").textContent = record.productName;
+      card.querySelector(".record-main span").textContent = record.partNo;
+      const tag = card.querySelector(".status-tag");
+      tag.className += record.status === "void" ? " void" : abnormal ? " abnormal" : " normal";
+      tag.textContent = record.status === "void" ? "已作废" : abnormal ? "异常" : "正常";
+      card.querySelector(".record-meta").textContent = `检验 ${record.inspectionQty} | 不良 ${record.defectQty} | ${rate}%${record.defectReason ? ` | ${record.defectReason}` : ""}`;
+      const actions = card.querySelector(".record-actions");
+      if (record.status === "void") {
+        const restore = document.createElement("button"); restore.type="button"; restore.textContent="恢复"; restore.addEventListener("click",()=>restoreRecord(record)); actions.appendChild(restore);
+      } else {
+        const edit = document.createElement("button"); edit.type="button"; edit.textContent="修改"; edit.addEventListener("click",()=>editRecord(record)); actions.appendChild(edit);
+        if (abnormal) { const share=document.createElement("button"); share.type="button"; share.textContent="分享"; share.addEventListener("click",()=>shareRecord(record)); actions.appendChild(share); }
+        const cancel=document.createElement("button"); cancel.type="button"; cancel.className="danger"; cancel.textContent="作废"; cancel.addEventListener("click",()=>voidRecord(record)); actions.appendChild(cancel);
+      }
+      ui.recordList.appendChild(card);
+    });
+  }
+
+  function abnormalSummary(record) {
+    const rate = record.inspectionQty ? (record.defectQty / record.inspectionQty * 100).toFixed(2) : "0.00";
+    return `【终检异常】\n日期：${state.batch.date} ${state.batch.shift}\n产品：${record.productName}\n料号：${record.partNo}\n环节：${record.stage}\n检验：${record.inspectionQty}\n不良：${record.defectQty}（${rate}%）\n原因：${record.defectReason}\n责任：${record.department}\n处理：${record.handling}\n终检员：${state.batch.inspector}\n记录ID：${record.id}`;
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    const area = document.createElement("textarea"); area.value=text; document.body.appendChild(area); area.select(); document.execCommand("copy"); area.remove();
+  }
+
+  async function shareRecord(record) {
+    const text = abnormalSummary(record);
+    const photos = await FqcDb.photosForRecord(record.id);
+    const files = photos.map((photo,index)=>new File([photo.blob], `${record.partNo}_照片${index+1}.jpg`, {type:"image/jpeg"}));
+    try {
+      if (navigator.share && (!files.length || !navigator.canShare || navigator.canShare({files}))) {
+        await navigator.share({title:"终检异常", text, files});
+        await audit("分享异常", record.id, `照片${files.length}张`);
+      } else {
+        await copyText(text);
+        showToast("异常摘要已复制，请在微信群粘贴并添加照片", 5000);
+      }
+    } catch (error) {
+      if (error.name !== "AbortError") { await copyText(text); showToast("摘要已复制，请在微信群粘贴"); }
+    }
+  }
+
+  async function shareLatest() {
+    const record = state.records.filter(item=>item.status==="active"&&item.defectQty>0).sort((a,b)=>b.sequence-a.sequence)[0];
+    if (!record) { showToast("本批暂无异常记录"); return; }
+    await shareRecord(record);
+  }
+
+  async function exportExcel() {
+    if (!state.batch || !state.records.length) { showToast("本批暂无记录可导出"); return; }
+    const active = state.records.filter(record=>record.status==="active");
+    for (const record of active) {
+      if (record.defectQty > 0 && !(await FqcDb.photosForRecord(record.id)).length) { showToast(`异常记录缺少照片：${record.productName}`); return; }
+    }
+    const button = $("exportButton");
+    button.disabled = true;
+    button.innerHTML = '<i data-lucide="loader-circle"></i>正在生成';
+    iconRefresh();
+    try {
+      const photosByRecord = {};
+      for (const record of state.records) photosByRecord[record.id] = await FqcDb.photosForRecord(record.id);
+      const audits = await FqcDb.auditsForBatch(state.batch.id);
+      const blob = await FqcXlsx.build({batch:state.batch,records:state.records,photosByRecord,audits,master:state.master});
+      const filename = `终检记录_${state.batch.date.replace(/-/g,"")}_${state.batch.shift}_${state.batch.id}.xlsx`;
+      triggerDownload(blob, filename);
+      state.batch.exportRevision = (state.batch.exportRevision || 0) + 1;
+      state.batch.exportedAt = new Date().toISOString();
+      state.batch.locked = true;
+      state.batch.lastExportFile = filename;
+      await FqcDb.saveBatch(state.batch);
+      await audit("导出Excel", "", filename);
+      showToast("Excel已生成，请发送给汇总人", 5000);
+    } catch (error) { showToast(`导出失败：${error.message || error}`, 5000); }
+    finally { button.disabled=false; button.innerHTML='<i data-lucide="file-down"></i>导出Excel'; iconRefresh(); }
+  }
+
+  function formSnapshot() {
+    return {batchId:state.batch&&state.batch.id, editingId:state.editingId, selectedProduct:state.selectedProduct, stage:ui.stage.value, inspectionQty:ui.inspectionQty.value, defectQty:ui.defectQty.value,
+      defectReason:ui.defectReason.value, department:ui.department.value, handling:ui.handling.value, operator:ui.operator.value, machine:ui.machine.value, notes:ui.notes.value,
+      photoIds:state.pendingPhotos.map(photo=>photo.id), updatedAt:new Date().toISOString()};
+  }
+
+  function saveDraftSoon() {
+    clearTimeout(state.draftTimer);
+    state.draftTimer = setTimeout(() => FqcDb.setMeta(DRAFT_KEY, formSnapshot()).catch(()=>{}), 350);
+  }
+
+  async function restoreDraft() {
+    const draft = await FqcDb.getMeta(DRAFT_KEY, null);
+    if (!draft || (draft.batchId && (!state.batch || draft.batchId !== state.batch.id))) return;
+    state.editingId = draft.editingId || "";
+    if (draft.selectedProduct) selectProduct(draft.selectedProduct);
+    ui.stage.value=draft.stage||""; ui.inspectionQty.value=draft.inspectionQty||""; ui.defectQty.value=draft.defectQty||0; updateDefectState();
+    ui.defectReason.value=draft.defectReason||""; ui.department.value=draft.department||""; ui.handling.value=draft.handling||""; ui.operator.value=draft.operator||""; ui.machine.value=draft.machine||""; ui.notes.value=draft.notes||"";
+    state.pendingPhotos=[];
+    for(const id of draft.photoIds||[]){const photo=await FqcDb.getPhoto(id); if(photo) state.pendingPhotos.push(photo);}
+    await renderPhotos();
+    if(state.editingId) ui.formTitle.textContent="修改记录";
+  }
+
+  async function resetForm(keepBatch) {
+    if (!state.editingId) {
+      for (const photo of state.pendingPhotos) if (String(photo.recordId).startsWith("DRAFT:")) await FqcDb.deletePhoto(photo.id);
+    }
+    state.editingId=""; state.selectedProduct=null; state.pendingPhotos=[]; state.replacePhotoId=""; state.correctionReason="";
+    ui.form.reset(); ui.productSearch.value=""; ui.selectedProduct.hidden=true; ui.formTitle.textContent="新增记录"; ui.defectQty.value="0"; ui.formError.textContent="";
+    updateDefectState(); await renderPhotos(); await FqcDb.setMeta(DRAFT_KEY,null);
+    if(keepBatch && state.batch){ui.batchDate.value=state.batch.date;ui.batchShift.value=state.batch.shift;ui.batchInspector.value=state.batch.inspector;}
+  }
+
+  async function exportBackup() {
+    const snapshot = await FqcDb.snapshot();
+    const zip = new JSZip();
+    const photoMeta = snapshot.photos.map(photo => { const copy={...photo}; delete copy.blob; return copy; });
+    const data = {...snapshot,photos:photoMeta,backupSchema:"yuwang-fqc-backup-v1",createdAt:new Date().toISOString()};
+    zip.file("backup.json", JSON.stringify(data));
+    for (const photo of snapshot.photos) if (photo.blob) zip.file(`photos/${photo.id}.jpg`, await photo.blob.arrayBuffer());
+    triggerDownload(await zip.generateAsync({type:"blob",compression:"DEFLATE",compressionOptions:{level:6}}), `终检本机备份_${localDate(new Date()).replace(/-/g,"")}.fqcbackup`);
+    showToast("本机备份已生成");
+  }
+
+  async function restoreBackup(file) {
+    const zip = await JSZip.loadAsync(file);
+    const entry = zip.file("backup.json");
+    if (!entry) throw new Error("备份文件格式不正确");
+    const data = JSON.parse(await entry.async("text"));
+    if (data.backupSchema !== "yuwang-fqc-backup-v1") throw new Error("备份版本不兼容");
+    for (const photo of data.photos || []) {
+      const photoFile = zip.file(`photos/${photo.id}.jpg`);
+      if (!photoFile) throw new Error(`备份缺少照片：${photo.id}`);
+      photo.blob = new Blob([await photoFile.async("arraybuffer")], {type:"image/jpeg"});
+    }
+    await FqcDb.restoreSnapshot(data);
+    location.reload();
+  }
+
+  async function renderSettings() {
+    ui.masterVersion.textContent = state.master ? state.master.version : "未导入";
+    const records = await FqcDb.listRecords();
+    const photos = state.batch ? await FqcDb.photosForBatch(state.batch.id) : [];
+    const size = photos.reduce((sum,photo)=>sum+(photo.blob?photo.blob.size:0),0);
+    ui.storageSummary.textContent = `${records.length} 条记录 | 本批照片 ${(size/1024/1024).toFixed(1)} MB`;
+  }
+
+  function bindEvents() {
+    $("setupImportButton").addEventListener("click",()=>ui.setupImportInput.click());
+    ui.setupImportInput.addEventListener("change",async()=>{try{if(ui.setupImportInput.files[0])await importMasterFile(ui.setupImportInput.files[0]);}catch(error){ui.setupError.textContent=error.message;}ui.setupImportInput.value="";});
+    ui.productSearch.addEventListener("focus",renderProductOptions);
+    ui.productSearch.addEventListener("input",()=>{state.selectedProduct=null;ui.selectedProduct.hidden=true;renderProductOptions();saveDraftSoon();});
+    ui.productSearch.addEventListener("blur",()=>setTimeout(()=>ui.productOptions.hidden=true,180));
+    [ui.inspectionQty,ui.defectQty].forEach(input=>input.addEventListener("input",updateDefectState));
+    ui.form.querySelectorAll("input,select,textarea").forEach(input=>input.addEventListener("change",saveDraftSoon));
+    $("addPhotoButton").addEventListener("click",()=>ui.photoInput.click());
+    ui.photoInput.addEventListener("change",async()=>{try{await addPhotoFiles(Array.from(ui.photoInput.files));}catch(error){showToast(error.message,5000);}ui.photoInput.value="";});
+    ui.replacePhotoInput.addEventListener("change",async()=>{try{await addPhotoFiles(Array.from(ui.replacePhotoInput.files).slice(0,1));}catch(error){showToast(error.message,5000);}ui.replacePhotoInput.value="";});
+    ui.form.addEventListener("submit",saveRecord);
+    $("resetButton").addEventListener("click",()=>resetForm(true));
+    $("newBatchButton").addEventListener("click",startNewBatch);
+    $("exportButton").addEventListener("click",exportExcel);
+    ui.recordSearch.addEventListener("input",renderRecords); ui.recordFilter.addEventListener("change",renderRecords);
+    $("shareLatestButton").addEventListener("click",shareLatest);
+    $("settingsButton").addEventListener("click",async()=>{await renderSettings();ui.settingsDialog.showModal();});
+    $("closeSettingsButton").addEventListener("click",()=>ui.settingsDialog.close());
+    $("updateMasterButton").addEventListener("click",()=>ui.masterUpdateInput.click());
+    ui.masterUpdateInput.addEventListener("change",async()=>{try{if(ui.masterUpdateInput.files[0])await importMasterFile(ui.masterUpdateInput.files[0]);}catch(error){showToast(error.message,5000);}ui.masterUpdateInput.value="";});
+    $("backupButton").addEventListener("click",exportBackup);
+    $("restoreButton").addEventListener("click",()=>ui.restoreInput.click());
+    ui.restoreInput.addEventListener("change",async()=>{try{if(ui.restoreInput.files[0]&&confirm("将备份合并恢复到本机？"))await restoreBackup(ui.restoreInput.files[0]);}catch(error){showToast(error.message,5000);}ui.restoreInput.value="";});
+    $("updateAppButton").addEventListener("click",async()=>{if("serviceWorker" in navigator){const registration=await navigator.serviceWorker.getRegistration();if(registration)await registration.update();}showToast("已检查程序更新");});
+    $("closePhotoDialog").addEventListener("click",()=>ui.photoDialog.close());
+    ui.photoDialog.addEventListener("click",event=>{if(event.target===ui.photoDialog)ui.photoDialog.close();});
+    window.addEventListener("online",renderNetwork); window.addEventListener("offline",renderNetwork);
+  }
+
+  function renderNetwork() {
+    $("networkState").textContent = navigator.onLine ? "在线" : "离线可用";
+  }
+
+  async function init() {
+    bindEvents();
+    ui.batchDate.value = localDate(new Date());
+    $("appVersion").textContent = APP_VERSION;
+    state.master = await FqcDb.getCurrentMaster();
+    if (!state.master) { ui.setupGate.hidden=false; ui.appMain.hidden=true; }
+    else {
+      configureMasterOptions();
+      ui.setupGate.hidden=true; ui.appMain.hidden=false;
+      state.batch = await FqcDb.getActiveBatch();
+      if(state.batch){ui.batchDate.value=state.batch.date;ui.batchShift.value=state.batch.shift;ui.batchInspector.value=state.batch.inspector;state.records=await FqcDb.recordsForBatch(state.batch.id);}
+      lockBatchHeader(); renderRecords(); await restoreDraft();
+    }
+    renderNetwork(); await renderSettings(); iconRefresh();
+    if("serviceWorker" in navigator) navigator.serviceWorker.register("./service-worker.js").catch(()=>{});
+    if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{});
+  }
+
+  init().catch(error=>{ui.setupGate.hidden=false;ui.setupError.textContent=`启动失败：${error.message||error}`;});
+})();
