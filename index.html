@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
@@ -32,7 +32,7 @@
       <h2>导入终检主数据</h2>
       <p>请选择负责人私下发送的主数据包。</p>
       <button id="setupImportButton" class="primary-button" type="button"><i data-lucide="folder-open"></i>选择主数据包</button>
-      <input id="setupImportInput" type="file" accept=".fqcdata,application/json" hidden>
+      <input id="setupImportInput" type="file" hidden>
       <output id="setupError" class="form-error"></output>
     </div>
   </section>
@@ -121,9 +121,9 @@
     <div class="settings-content">
       <section><span>主数据版本</span><strong id="masterVersion">未导入</strong><button id="updateMasterButton" class="secondary-button" type="button"><i data-lucide="refresh-cw"></i>更新主数据</button></section>
       <section><span>本机备份</span><strong id="storageSummary">0 条记录</strong><div class="settings-actions"><button id="backupButton" class="secondary-button" type="button"><i data-lucide="archive"></i>导出备份</button><button id="restoreButton" class="secondary-button" type="button"><i data-lucide="archive-restore"></i>恢复备份</button></div></section>
-      <section><span>程序版本</span><strong id="appVersion">2026.08.10.2</strong><button id="updateAppButton" class="secondary-button" type="button"><i data-lucide="download"></i>检查更新</button></section>
+      <section><span>程序版本</span><strong id="appVersion">2026.08.10.3</strong><button id="updateAppButton" class="secondary-button" type="button"><i data-lucide="download"></i>检查更新</button></section>
     </div>
-    <input id="masterUpdateInput" type="file" accept=".fqcdata,application/json" hidden>
+    <input id="masterUpdateInput" type="file" hidden>
     <input id="restoreInput" type="file" accept=".fqcbackup,application/zip" hidden>
   </dialog>
 

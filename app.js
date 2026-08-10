@@ -1,7 +1,7 @@
-(function () {
+﻿(function () {
   "use strict";
 
-  const APP_VERSION = "2026.08.10.2";
+  const APP_VERSION = "2026.08.10.3";
   const MAX_RECORDS = 50;
   const MAX_PHOTOS = 6;
   const MAX_BATCH_PHOTO_BYTES = 24 * 1024 * 1024;

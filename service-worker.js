@@ -1,4 +1,4 @@
-const CACHE_NAME = "yuwang-fqc-pwa-2026.08.10.2";
+﻿const CACHE_NAME = "yuwang-fqc-pwa-2026.08.10.3";
 const APP_SHELL = [
   "./", "./index.html", "./styles.css", "./db.js", "./xlsx-export.js", "./app.js",
   "./manifest.webmanifest", "./assets/icon-192.png", "./assets/icon-512.png",
