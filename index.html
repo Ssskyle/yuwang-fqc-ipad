@@ -1,9 +1,9 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
-  <meta name="theme-color" content="#1f4d3a">
+  <meta name="theme-color" content="#102b5c">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="裕旺终检">
@@ -40,11 +40,12 @@
   <main id="appMain" hidden>
     <section class="batch-bar" aria-label="当前批次">
       <div class="batch-field"><label for="batchDate">日期</label><input id="batchDate" type="date"></div>
-      <div class="batch-field"><label for="batchShift">班别</label><select id="batchShift"><option value="">请选择</option></select></div>
+      <div class="batch-field"><label for="batchShift">班别</label><input id="batchShift" type="text" value="白班" readonly></div>
       <div class="batch-field inspector-field"><label for="batchInspector">终检员</label><input id="batchInspector" type="text" maxlength="30" autocomplete="name"></div>
       <div class="batch-id"><span>当前批次</span><strong id="batchLabel">未开始</strong></div>
+      <button id="historyButton" class="icon-button" type="button" title="历史记录" aria-label="历史记录"><i data-lucide="history"></i></button>
       <button id="newBatchButton" class="secondary-button" type="button"><i data-lucide="plus"></i>新批次</button>
-      <button id="exportButton" class="primary-button" type="button"><i data-lucide="file-down"></i>导出Excel</button>
+      <button id="exportButton" class="primary-button" type="button"><i data-lucide="file-down"></i>交班导出</button>
     </section>
 
     <div class="workspace">
@@ -99,17 +100,23 @@
 
       <aside class="records-panel">
         <div class="panel-heading records-heading">
-          <div><span class="eyebrow">本批记录</span><h2><span id="recordCount">0</span> 条</h2></div>
+          <div><span id="recordScope" class="eyebrow">本批记录</span><h2><span id="recordCount">0</span> 条</h2></div>
           <button id="shareLatestButton" class="icon-button" type="button" title="分享最近异常" aria-label="分享最近异常"><i data-lucide="share-2"></i></button>
         </div>
         <div class="record-tools">
           <div class="search-input"><i data-lucide="search"></i><input id="recordSearch" type="search" placeholder="查品名或料号"></div>
-          <select id="recordFilter" aria-label="记录状态"><option value="all">全部</option><option value="active">有效</option><option value="abnormal">异常</option><option value="void">已作废</option></select>
+          <select id="recordFilter" aria-label="记录状态"><option value="all">全部</option><option value="active">已记录</option><option value="abnormal">异常</option><option value="pending">待反馈</option><option value="initiated">已发起反馈</option><option value="void">已作废</option></select>
         </div>
         <div id="recordList" class="record-list"></div>
       </aside>
     </div>
   </main>
+
+  <dialog id="historyDialog" class="history-dialog">
+    <div class="dialog-heading"><strong>历史批次</strong><button id="closeHistoryButton" class="icon-button" type="button" aria-label="关闭"><i data-lucide="x"></i></button></div>
+    <div class="history-tools"><div class="search-input"><i data-lucide="search"></i><input id="historySearch" type="search" placeholder="查日期、品名、料号、终检员或批次"></div><select id="historyFilter" aria-label="历史筛选"><option value="all">全部</option><option value="open">未交班</option><option value="handover">已交班</option><option value="abnormal">有异常</option></select><span id="historyCount"></span></div>
+    <div id="historyList" class="history-list"></div>
+  </dialog>
 
   <dialog id="photoDialog" class="photo-dialog">
     <div class="dialog-heading"><strong id="photoDialogTitle">照片</strong><button id="closePhotoDialog" class="icon-button" type="button" aria-label="关闭"><i data-lucide="x"></i></button></div>
@@ -121,7 +128,7 @@
     <div class="settings-content">
       <section><span>主数据版本</span><strong id="masterVersion">未导入</strong><button id="updateMasterButton" class="secondary-button" type="button"><i data-lucide="refresh-cw"></i>更新主数据</button></section>
       <section><span>本机备份</span><strong id="storageSummary">0 条记录</strong><div class="settings-actions"><button id="backupButton" class="secondary-button" type="button"><i data-lucide="archive"></i>导出备份</button><button id="restoreButton" class="secondary-button" type="button"><i data-lucide="archive-restore"></i>恢复备份</button></div></section>
-      <section><span>程序版本</span><strong id="appVersion">2026.08.10.4</strong><button id="updateAppButton" class="secondary-button" type="button"><i data-lucide="download"></i>检查更新</button></section>
+      <section><span>程序版本</span><strong id="appVersion">2026.08.10.5</strong><button id="updateAppButton" class="secondary-button" type="button"><i data-lucide="download"></i>检查更新</button></section>
     </div>
     <input id="masterUpdateInput" type="file" hidden>
     <input id="restoreInput" type="file" accept=".fqcbackup,application/zip" hidden>

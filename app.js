@@ -1,7 +1,7 @@
-﻿(function () {
+(function () {
   "use strict";
 
-  const APP_VERSION = "2026.08.10.4";
+  const APP_VERSION = "2026.08.10.5";
   const MAX_RECORDS = 50;
   const MAX_PHOTOS = 6;
   const MAX_BATCH_PHOTO_BYTES = 24 * 1024 * 1024;
@@ -17,7 +17,8 @@
     replacePhotoId: "",
     correctionReason: "",
     photoUrls: [],
-    draftTimer: 0
+    draftTimer: 0,
+    viewingHistory: false
   };
 
   const $ = id => document.getElementById(id);
@@ -28,7 +29,8 @@
     stage: $("stage"), inspectionQty: $("inspectionQty"), defectQty: $("defectQty"), defectRate: $("defectRate"), abnormalSection: $("abnormalSection"),
     defectReason: $("defectReason"), department: $("department"), handling: $("handling"), operator: $("operator"), machine: $("machine"), notes: $("notes"),
     photoGrid: $("photoGrid"), photoCount: $("photoCount"), photoInput: $("photoInput"), replacePhotoInput: $("replacePhotoInput"), formError: $("formError"),
-    recordSearch: $("recordSearch"), recordFilter: $("recordFilter"), recordList: $("recordList"), recordCount: $("recordCount"),
+    recordSearch: $("recordSearch"), recordFilter: $("recordFilter"), recordList: $("recordList"), recordCount: $("recordCount"), recordScope: $("recordScope"),
+    historyDialog: $("historyDialog"), historySearch: $("historySearch"), historyFilter: $("historyFilter"), historyList: $("historyList"), historyCount: $("historyCount"),
     toast: $("toast"), settingsDialog: $("settingsDialog"), masterVersion: $("masterVersion"), storageSummary: $("storageSummary"),
     masterUpdateInput: $("masterUpdateInput"), restoreInput: $("restoreInput"), photoDialog: $("photoDialog"), photoDialogImage: $("photoDialogImage"), photoDialogTitle: $("photoDialogTitle")
   };
@@ -69,7 +71,23 @@
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  async function deliverWorkbook(blob, filename) {
+    const file = new File([blob], filename, {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+    let supportsFileShare = false;
+    try {
+      supportsFileShare = Boolean(navigator.share) && (!navigator.canShare || navigator.canShare({files:[file]}));
+    } catch (_) {
+      supportsFileShare = false;
+    }
+    if (supportsFileShare) {
+      await navigator.share({title:"终检交班 Excel", text:"终检交班记录，请发送给汇总人。", files:[file]});
+      return "shared";
+    }
+    triggerDownload(blob, filename);
+    return "downloaded";
   }
 
   function optionFill(select, values) {
@@ -106,7 +124,7 @@
 
   function configureMasterOptions() {
     const options = state.master.payload.options;
-    optionFill(ui.batchShift, options.shifts || ["白班", "夜班"]);
+    ui.batchShift.value = "白班";
     optionFill(ui.stage, options.stages || []);
     optionFill(ui.defectReason, options.defectReasons || []);
     optionFill(ui.department, options.departments || []);
@@ -167,16 +185,29 @@
     saveDraftSoon();
   }
 
+  function batchStateLabel(batch) {
+    if (!batch) return "未开始";
+    return batch.exportedAt ? "已交班" : "进行中";
+  }
+
+  function updateBatchLabel() {
+    ui.batchLabel.textContent = state.batch ? `${state.batch.id} | ${batchStateLabel(state.batch)}` : "未开始";
+  }
+
   async function ensureBatch() {
-    if (state.batch) return state.batch;
+    if (state.batch) {
+      if (state.viewingHistory && state.batch.status !== "active") throw new Error("正在查看历史批次，只能修改已有记录");
+      if (state.batch.locked && !state.editingId) throw new Error("当前批次已交班，请新建批次后再新增记录");
+      return state.batch;
+    }
     const date = ui.batchDate.value;
-    const shift = ui.batchShift.value;
+    const shift = "白班";
     const inspector = ui.batchInspector.value.trim();
-    if (!date || !shift || !inspector) throw new Error("请先选择日期、班别并填写终检员");
+    if (!date || !inspector) throw new Error("请先选择日期并填写终检员");
     const now = new Date();
-    const shiftCode = shift === "白班" ? "D" : "N";
-    const id = `FQC-B${date.replace(/-/g, "")}-${shiftCode}-${String(now.getHours()).padStart(2,"0")}${String(now.getMinutes()).padStart(2,"0")}-${makeId("X").slice(-4)}`;
+    const id = `FQC-B${date.replace(/-/g, "")}-D-${String(now.getHours()).padStart(2,"0")}${String(now.getMinutes()).padStart(2,"0")}-${makeId("X").slice(-4)}`;
     state.batch = {id, date, shift, inspector, status:"active", locked:false, createdAt:now.toISOString(), exportRevision:0};
+    state.viewingHistory = false;
     await FqcDb.saveBatch(state.batch);
     lockBatchHeader();
     return state.batch;
@@ -185,29 +216,37 @@
   function lockBatchHeader() {
     const locked = Boolean(state.batch && state.records.length);
     ui.batchDate.disabled = locked;
-    ui.batchShift.disabled = locked;
+    ui.batchShift.disabled = true;
     ui.batchInspector.disabled = locked;
-    ui.batchLabel.textContent = state.batch ? state.batch.id : "未开始";
+    updateBatchLabel();
   }
 
   async function startNewBatch() {
-    if (state.batch && state.records.length && !state.batch.exportedAt) {
-      if (!confirm("当前批次尚未导出。仍要结束并开始新批次吗？")) return;
+    const activeBatch = await FqcDb.getActiveBatch();
+    if (activeBatch && (!state.batch || activeBatch.id !== state.batch.id) && !activeBatch.exportedAt) {
+      showToast("仍有未交班的当前批次，请先从历史记录打开并完成交班", 5000);
+      return;
     }
-    if (state.batch) {
+    if (state.batch && state.records.length && !state.batch.exportedAt) {
+      showToast("当前批次尚未交班导出，请先完成交班", 5000);
+      return;
+    }
+    if (state.batch && state.batch.status === "active") {
       state.batch.status = "closed";
       state.batch.closedAt = new Date().toISOString();
       await FqcDb.saveBatch(state.batch);
     }
     state.batch = null;
     state.records = [];
+    state.viewingHistory = false;
     await FqcDb.setMeta("activeBatchId", "");
-    resetForm(true);
+    await resetForm(true);
     ui.batchDate.disabled = false;
-    ui.batchShift.disabled = false;
+    ui.batchShift.disabled = true;
     ui.batchInspector.disabled = false;
     ui.batchDate.value = localDate(new Date());
-    ui.batchLabel.textContent = "未开始";
+    ui.batchShift.value = "白班";
+    updateBatchLabel();
     renderRecords();
     showToast("已准备新批次");
   }
@@ -355,6 +394,7 @@
       inspectionQty: Number(ui.inspectionQty.value), defectQty: Number(ui.defectQty.value), defectReason: Number(ui.defectQty.value) > 0 ? ui.defectReason.value : "",
       operator: ui.operator.value.trim(), machine: ui.machine.value.trim(), department: Number(ui.defectQty.value) > 0 ? ui.department.value : "",
       handling: Number(ui.defectQty.value) > 0 ? ui.handling.value.trim() : "", notes: ui.notes.value.trim(),
+      feedbackStatus: Number(ui.defectQty.value) > 0 ? "pending" : "not_required", feedbackAt: "",
       masterVersion: state.master.version, createdAt: existing ? existing.createdAt : now, updatedAt: now,
       correctionReason: state.correctionReason || ""
     };
@@ -437,43 +477,124 @@
     renderRecords();
   }
 
+  function feedbackStatus(record) {
+    if (record.defectQty <= 0) return "not_required";
+    return record.feedbackStatus || "pending";
+  }
+
+  function recordStatusInfo(record) {
+    if (record.status === "void") return {label:"已作废", style:"void"};
+    if (record.defectQty <= 0) return {label:"已记录", style:"normal"};
+    return feedbackStatus(record) === "initiated" ? {label:"已发起反馈", style:"feedback"} : {label:"待反馈", style:"abnormal"};
+  }
+
   function recordMatches(record) {
     const query = ui.recordSearch.value.trim().toLowerCase();
     const filter = ui.recordFilter.value;
-    if (query && !`${record.productName} ${record.partNo}`.toLowerCase().includes(query)) return false;
+    if (query && !`${record.productName} ${record.partNo} ${record.id}`.toLowerCase().includes(query)) return false;
     if (filter === "active" && record.status !== "active") return false;
     if (filter === "abnormal" && !(record.status === "active" && record.defectQty > 0)) return false;
+    if (filter === "pending" && !(record.status === "active" && feedbackStatus(record) === "pending")) return false;
+    if (filter === "initiated" && !(record.status === "active" && feedbackStatus(record) === "initiated")) return false;
     if (filter === "void" && record.status !== "void") return false;
     return true;
+  }
+
+  async function renderHistory() {
+    const query = ui.historySearch.value.trim().toLowerCase();
+    const filter = ui.historyFilter.value;
+    const [batches, allRecords] = await Promise.all([FqcDb.listBatches(), FqcDb.listRecords()]);
+    const recordsByBatch = new Map();
+    allRecords.forEach(record => {
+      if (!recordsByBatch.has(record.batchId)) recordsByBatch.set(record.batchId, []);
+      recordsByBatch.get(record.batchId).push(record);
+    });
+    const matched = batches.slice().sort((a,b)=>(b.createdAt || "").localeCompare(a.createdAt || "")).filter(batch => {
+      const records = recordsByBatch.get(batch.id) || [];
+      const text = `${batch.id} ${batch.date || ""} ${batch.inspector || ""} ${records.map(record => `${record.productName} ${record.partNo}`).join(" ")}`.toLowerCase();
+      if (query && !text.includes(query)) return false;
+      if (filter === "open" && Boolean(batch.exportedAt)) return false;
+      if (filter === "handover" && !batch.exportedAt) return false;
+      if (filter === "abnormal" && !records.some(record => record.status === "active" && record.defectQty > 0)) return false;
+      return true;
+    });
+    ui.historyList.innerHTML = "";
+    ui.historyCount.textContent = `${matched.length} 个批次`;
+    if (!matched.length) {
+      ui.historyList.innerHTML = '<div class="empty-state">没有符合条件的历史批次</div>';
+      return;
+    }
+    matched.forEach(batch => {
+      const records = recordsByBatch.get(batch.id) || [];
+      const abnormal = records.filter(record => record.status === "active" && record.defectQty > 0).length;
+      const card = document.createElement("article");
+      card.className = "history-card";
+      card.innerHTML = '<div><strong></strong><span></span></div><em></em><p></p><button type="button">查看</button>';
+      card.querySelector("strong").textContent = `${batch.date || "未填日期"} 白班`;
+      card.querySelector("span").textContent = `${batch.inspector || "未填终检员"} | ${batch.id}`;
+      const tag = card.querySelector("em");
+      tag.className = `status-tag ${batch.exportedAt ? "handover" : "normal"}`;
+      tag.textContent = batch.exportedAt ? "已交班" : "进行中";
+      card.querySelector("p").textContent = `${records.length} 条记录 | 异常 ${abnormal} 条${batch.exportedAt ? ` | ${new Date(batch.exportedAt).toLocaleString()}` : ""}`;
+      card.querySelector("button").addEventListener("click", () => loadHistoryBatch(batch.id));
+      ui.historyList.appendChild(card);
+    });
+  }
+
+  async function openHistory() {
+    await renderHistory();
+    ui.historyDialog.showModal();
+  }
+
+  async function loadHistoryBatch(batchId) {
+    if (state.editingId || state.pendingPhotos.length || ui.productSearch.value.trim()) {
+      showToast("当前有未保存内容，请先保存或清空后再查看历史", 5000);
+      return;
+    }
+    const batch = await FqcDb.getBatch(batchId);
+    if (!batch) { showToast("未找到历史批次"); return; }
+    state.batch = batch;
+    state.records = await FqcDb.recordsForBatch(batch.id);
+    state.viewingHistory = true;
+    ui.batchDate.value = batch.date || localDate(new Date());
+    ui.batchShift.value = batch.shift || "白班";
+    ui.batchInspector.value = batch.inspector || "";
+    await resetForm(true);
+    lockBatchHeader();
+    renderRecords();
+    ui.historyDialog.close();
+    showToast(`已打开历史批次：${batch.id}`, 4000);
   }
 
   function renderRecords() {
     ui.recordList.innerHTML = "";
     const records = state.records.slice().sort((a,b)=>b.sequence-a.sequence).filter(recordMatches);
+    ui.recordScope.textContent = state.viewingHistory ? "历史批次" : "本批记录";
     ui.recordCount.textContent = String(state.records.length);
     if (!records.length) {
-      ui.recordList.innerHTML = '<div class="empty-state">本批暂无符合条件的记录</div>';
+      ui.recordList.innerHTML = `<div class="empty-state">${state.viewingHistory ? "历史批次" : "本批"}暂无符合条件的记录</div>`;
       return;
     }
     records.forEach(record => {
       const card = document.createElement("article");
       const abnormal = record.status === "active" && record.defectQty > 0;
+      const info = recordStatusInfo(record);
       card.className = `record-card${abnormal ? " abnormal" : ""}${record.status === "void" ? " void" : ""}`;
       const rate = record.inspectionQty ? (record.defectQty / record.inspectionQty * 100).toFixed(2) : "0.00";
       card.innerHTML = `<div class="record-main"><div><strong></strong><span></span></div><em class="status-tag"></em></div><div class="record-meta"></div><div class="record-actions"></div>`;
       card.querySelector("strong").textContent = record.productName;
-      card.querySelector(".record-main span").textContent = record.partNo;
+      card.querySelector(".record-main span").textContent = `${record.partNo} | ${record.id}`;
       const tag = card.querySelector(".status-tag");
-      tag.className += record.status === "void" ? " void" : abnormal ? " abnormal" : " normal";
-      tag.textContent = record.status === "void" ? "已作废" : abnormal ? "异常" : "正常";
-      card.querySelector(".record-meta").textContent = `检验 ${record.inspectionQty} | 不良 ${record.defectQty} | ${rate}%${record.defectReason ? ` | ${record.defectReason}` : ""}`;
+      tag.className += ` ${info.style}`;
+      tag.textContent = info.label;
+      card.querySelector(".record-meta").textContent = `检验 ${record.inspectionQty} | 不良 ${record.defectQty} | ${rate}%${record.defectReason ? ` | ${record.defectReason}` : ""}${state.batch && state.batch.exportedAt ? " | 已交班" : ""}`;
       const actions = card.querySelector(".record-actions");
       if (record.status === "void") {
         const restore = document.createElement("button"); restore.type="button"; restore.textContent="恢复"; restore.addEventListener("click",()=>restoreRecord(record)); actions.appendChild(restore);
       } else {
         const edit = document.createElement("button"); edit.type="button"; edit.textContent="修改"; edit.addEventListener("click",()=>editRecord(record)); actions.appendChild(edit);
         if (abnormal) {
-          const share=document.createElement("button"); share.type="button"; share.textContent="反馈"; share.addEventListener("click",()=>shareRecord(record)); actions.appendChild(share);
+          const share=document.createElement("button"); share.type="button"; share.textContent=feedbackStatus(record) === "initiated" ? "再次反馈" : "反馈"; share.addEventListener("click",()=>shareRecord(record)); actions.appendChild(share);
           const copy=document.createElement("button"); copy.type="button"; copy.textContent="复制说明"; copy.addEventListener("click",()=>copyRecordSummary(record)); actions.appendChild(copy);
         }
         const cancel=document.createElement("button"); cancel.type="button"; cancel.className="danger"; cancel.textContent="作废"; cancel.addEventListener("click",()=>voidRecord(record)); actions.appendChild(cancel);
@@ -566,7 +687,14 @@
     try {
       if (navigator.share && (!navigator.canShare || navigator.canShare({files}))) {
         await navigator.share({title:"终检异常反馈", text:"终检异常反馈，请先查看第一张说明图。", files});
-        await audit("分享异常", record.id, `说明图+照片${photos.length}张`);
+        record.feedbackStatus = "initiated";
+        record.feedbackAt = new Date().toISOString();
+        record.updatedAt = record.feedbackAt;
+        await FqcDb.saveRecord(record);
+        state.records = await FqcDb.recordsForBatch(state.batch.id);
+        await audit("发起异常反馈", record.id, `说明图+照片${photos.length}张`);
+        renderRecords();
+        showToast("已发起反馈，请在系统分享菜单选择微信群发送", 5000);
       } else {
         await copyText(text);
         showToast("异常摘要已复制，请在微信群粘贴并添加照片", 5000);
@@ -598,16 +726,27 @@
       const audits = await FqcDb.auditsForBatch(state.batch.id);
       const blob = await FqcXlsx.build({batch:state.batch,records:state.records,photosByRecord,audits,master:state.master});
       const filename = `终检记录_${state.batch.date.replace(/-/g,"")}_${state.batch.shift}_${state.batch.id}.xlsx`;
-      triggerDownload(blob, filename);
+      let delivery;
+      try {
+        delivery = await deliverWorkbook(blob, filename);
+      } catch (error) {
+        if (error && error.name === "AbortError") {
+          showToast("已取消交班发送，批次仍可继续修改", 5000);
+          return;
+        }
+        throw error;
+      }
       state.batch.exportRevision = (state.batch.exportRevision || 0) + 1;
       state.batch.exportedAt = new Date().toISOString();
       state.batch.locked = true;
       state.batch.lastExportFile = filename;
       await FqcDb.saveBatch(state.batch);
-      await audit("导出Excel", "", filename);
-      showToast("Excel已生成，请发送给汇总人", 5000);
+      await audit("交班导出", "", `${filename} | ${delivery}`);
+      updateBatchLabel();
+      renderRecords();
+      showToast(delivery === "shared" ? "已打开系统分享，请选择微信发送给汇总人" : "Excel已下载，请发送给汇总人", 5000);
     } catch (error) { showToast(`导出失败：${error.message || error}`, 5000); }
-    finally { button.disabled=false; button.innerHTML='<i data-lucide="file-down"></i>导出Excel'; iconRefresh(); }
+    finally { button.disabled=false; button.innerHTML='<i data-lucide="file-down"></i>交班导出'; iconRefresh(); }
   }
 
   function formSnapshot() {
@@ -692,8 +831,13 @@
     ui.form.addEventListener("submit",saveRecord);
     $("resetButton").addEventListener("click",()=>resetForm(true));
     $("newBatchButton").addEventListener("click",startNewBatch);
+    $("historyButton").addEventListener("click",openHistory);
     $("exportButton").addEventListener("click",exportExcel);
     ui.recordSearch.addEventListener("input",renderRecords); ui.recordFilter.addEventListener("change",renderRecords);
+    ui.historySearch.addEventListener("input",()=>renderHistory().catch(error=>showToast(error.message)));
+    ui.historyFilter.addEventListener("change",()=>renderHistory().catch(error=>showToast(error.message)));
+    $("closeHistoryButton").addEventListener("click",()=>ui.historyDialog.close());
+    ui.historyDialog.addEventListener("click",event=>{if(event.target===ui.historyDialog)ui.historyDialog.close();});
     $("shareLatestButton").addEventListener("click",shareLatest);
     $("settingsButton").addEventListener("click",async()=>{await renderSettings();ui.settingsDialog.showModal();});
     $("closeSettingsButton").addEventListener("click",()=>ui.settingsDialog.close());
@@ -715,6 +859,7 @@
   async function init() {
     bindEvents();
     ui.batchDate.value = localDate(new Date());
+    ui.batchShift.value = "白班";
     $("appVersion").textContent = APP_VERSION;
     state.master = await FqcDb.getCurrentMaster();
     if (!state.master) { ui.setupGate.hidden=false; ui.appMain.hidden=true; }
@@ -722,7 +867,7 @@
       configureMasterOptions();
       ui.setupGate.hidden=true; ui.appMain.hidden=false;
       state.batch = await FqcDb.getActiveBatch();
-      if(state.batch){ui.batchDate.value=state.batch.date;ui.batchShift.value=state.batch.shift;ui.batchInspector.value=state.batch.inspector;state.records=await FqcDb.recordsForBatch(state.batch.id);}
+      if(state.batch){ui.batchDate.value=state.batch.date;ui.batchShift.value=state.batch.shift || "白班";ui.batchInspector.value=state.batch.inspector;state.records=await FqcDb.recordsForBatch(state.batch.id);}
       lockBatchHeader(); renderRecords(); await restoreDraft();
     }
     renderNetwork(); await renderSettings(); iconRefresh();
