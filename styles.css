@@ -151,8 +151,11 @@ button svg { width: 18px; height: 18px; }
 .handover-message { margin: 0 0 14px; color: var(--ink); font-size: 16px; line-height: 1.55; }
 .handover-file-label { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
 .handover-file { display: block; padding: 10px; border: 1px solid var(--line); border-radius: 5px; background: #f5f7f6; color: var(--green); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
-.handover-actions { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px; margin-top: 16px; }
-.handover-actions button, .handover-confirm { min-height: 48px; }
+.handover-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 16px; }
+.handover-download-link { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 48px; padding: 10px 14px; border: 1px solid var(--green); border-radius: 6px; background: var(--green); color: #fff; text-decoration: none; }
+.handover-download-link:active { background: var(--green-hover); }
+.handover-download-link svg { width: 19px; height: 19px; }
+.handover-confirm { min-height: 48px; }
 .handover-confirm { width: 100%; margin-top: 10px; }
 .handover-note { margin: 13px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .history-dialog { width: min(880px, 92vw); max-height: 82vh; }

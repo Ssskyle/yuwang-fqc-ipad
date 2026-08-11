@@ -124,9 +124,9 @@
       <p id="handoverMessage" class="handover-message"></p>
       <p class="handover-file-label">交班文件</p>
       <output id="handoverFileName" class="handover-file"></output>
-      <div class="handover-actions"><button id="handoverShareButton" class="primary-button" type="button"><i data-lucide="send"></i>发送到微信/文件</button><button id="handoverDownloadButton" class="secondary-button" type="button"><i data-lucide="download"></i>保存到文件</button></div>
+      <div class="handover-actions"><a id="handoverDownloadLink" class="primary-button handover-download-link" href="#" download role="button"><i data-lucide="download"></i>保存 Excel 文件</a></div>
       <button id="handoverConfirmButton" class="primary-button handover-confirm" type="button" hidden><i data-lucide="check-circle-2"></i>已实际交班，锁定批次</button>
-      <p class="handover-note">发送失败、取消或未确认时，批次不会锁定，可以继续修改。</p>
+      <p class="handover-note">保存后在“文件”App的“下载项”确认，再打开微信，以“文件”方式附加该 Excel。未确认时，批次不会锁定，可以继续修改。</p>
     </div>
   </dialog>
 
