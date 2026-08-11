@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const APP_VERSION = "2026.08.10.5";
+  const APP_VERSION = "2026.08.11.1";
   const MAX_RECORDS = 50;
   const MAX_PHOTOS = 6;
   const MAX_BATCH_PHOTO_BYTES = 24 * 1024 * 1024;
@@ -18,7 +18,8 @@
     correctionReason: "",
     photoUrls: [],
     draftTimer: 0,
-    viewingHistory: false
+    viewingHistory: false,
+    pendingDelivery: null
   };
 
   const $ = id => document.getElementById(id);
@@ -31,6 +32,7 @@
     photoGrid: $("photoGrid"), photoCount: $("photoCount"), photoInput: $("photoInput"), replacePhotoInput: $("replacePhotoInput"), formError: $("formError"),
     recordSearch: $("recordSearch"), recordFilter: $("recordFilter"), recordList: $("recordList"), recordCount: $("recordCount"), recordScope: $("recordScope"),
     historyDialog: $("historyDialog"), historySearch: $("historySearch"), historyFilter: $("historyFilter"), historyList: $("historyList"), historyCount: $("historyCount"),
+    handoverDialog: $("handoverDialog"), handoverFileName: $("handoverFileName"), handoverMessage: $("handoverMessage"), handoverShareButton: $("handoverShareButton"), handoverDownloadButton: $("handoverDownloadButton"), handoverConfirmButton: $("handoverConfirmButton"),
     toast: $("toast"), settingsDialog: $("settingsDialog"), masterVersion: $("masterVersion"), storageSummary: $("storageSummary"),
     masterUpdateInput: $("masterUpdateInput"), restoreInput: $("restoreInput"), photoDialog: $("photoDialog"), photoDialogImage: $("photoDialogImage"), photoDialogTitle: $("photoDialogTitle")
   };
@@ -74,20 +76,124 @@
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
-  async function deliverWorkbook(blob, filename) {
-    const file = new File([blob], filename, {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
-    let supportsFileShare = false;
+  const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+  function handoverSignature() {
+    if (!state.batch) return "";
+    return state.records.map(record => `${record.id}|${record.status}|${record.updatedAt || ""}|${record.defectQty}`).sort().join("~");
+  }
+
+  function pendingDeliveryIsCurrent() {
+    return Boolean(state.pendingDelivery && state.batch && state.pendingDelivery.batchId === state.batch.id && state.pendingDelivery.signature === handoverSignature());
+  }
+
+  function invalidatePendingDelivery() {
+    if (!state.pendingDelivery) return;
+    state.pendingDelivery = null;
+    if (ui.handoverDialog.open) ui.handoverDialog.close();
+    showToast("记录已变更，请重新生成交班 Excel", 5000);
+  }
+
+  function handoverMessage(delivery) {
+    if (delivery.phase === "shared") return "已返回本页。请确认 Excel 已在微信发送或已存入文件后，再确认交班。";
+    if (delivery.phase === "download") return "已请求保存 Excel。请在 iPad 的下载或文件位置确认文件存在后，再确认交班。";
+    if (delivery.phase === "share-failed") return "本机无法直接分享此 Excel。请点“保存到文件”，批次仍可继续修改。";
+    return "Excel 已生成。当前批次仍可修改，尚未交班。";
+  }
+
+  function openHandoverDialog() {
+    if (!pendingDeliveryIsCurrent()) {
+      state.pendingDelivery = null;
+      showToast("交班 Excel 已失效，请重新生成", 5000);
+      return;
+    }
+    const delivery = state.pendingDelivery;
+    ui.handoverFileName.textContent = delivery.filename;
+    ui.handoverMessage.textContent = handoverMessage(delivery);
+    ui.handoverConfirmButton.hidden = delivery.phase !== "shared" && delivery.phase !== "download";
+    ui.handoverShareButton.disabled = false;
+    ui.handoverDownloadButton.disabled = false;
+    if (!ui.handoverDialog.open) ui.handoverDialog.showModal();
+  }
+
+  function makeDeliveryFile(delivery) {
+    return new File([delivery.blob], delivery.filename, {type:XLSX_MIME});
+  }
+
+  function canShareDelivery(file) {
     try {
-      supportsFileShare = Boolean(navigator.share) && (!navigator.canShare || navigator.canShare({files:[file]}));
+      return Boolean(navigator.share && navigator.canShare && navigator.canShare({files:[file]}));
     } catch (_) {
-      supportsFileShare = false;
+      return false;
     }
-    if (supportsFileShare) {
+  }
+
+  async function sharePendingWorkbook() {
+    if (!pendingDeliveryIsCurrent()) { state.pendingDelivery = null; if (ui.handoverDialog.open) ui.handoverDialog.close(); showToast("交班 Excel 已失效，请重新生成", 5000); return; }
+    const delivery = state.pendingDelivery;
+    const file = makeDeliveryFile(delivery);
+    if (!canShareDelivery(file)) {
+      delivery.phase = "share-failed";
+      openHandoverDialog();
+      showToast("本机不支持直接分享 Excel，请点保存到文件", 5000);
+      return;
+    }
+    ui.handoverShareButton.disabled = true;
+    try {
+      // This call is made directly from the second user tap, which iPad WebKit requires for file sharing.
       await navigator.share({title:"终检交班 Excel", text:"终检交班记录，请发送给汇总人。", files:[file]});
-      return "shared";
+      delivery.phase = "shared";
+      delivery.sharedAt = new Date().toISOString();
+      openHandoverDialog();
+      showToast("已返回本页，请确认已实际交班后再锁定批次", 6000);
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        delivery.phase = "ready";
+        openHandoverDialog();
+        showToast("已取消发送，批次仍可继续修改", 5000);
+      } else {
+        delivery.phase = "share-failed";
+        openHandoverDialog();
+        showToast("系统无法直接分享 Excel，请点保存到文件", 6000);
+      }
+    } finally {
+      ui.handoverShareButton.disabled = false;
     }
-    triggerDownload(blob, filename);
-    return "downloaded";
+  }
+
+  function downloadPendingWorkbook() {
+    if (!pendingDeliveryIsCurrent()) { state.pendingDelivery = null; if (ui.handoverDialog.open) ui.handoverDialog.close(); showToast("交班 Excel 已失效，请重新生成", 5000); return; }
+    const delivery = state.pendingDelivery;
+    try {
+      // A direct button tap keeps the download in the browser's user-gesture path on old iPads.
+      triggerDownload(delivery.blob, delivery.filename);
+      delivery.phase = "download";
+      delivery.downloadRequestedAt = new Date().toISOString();
+      openHandoverDialog();
+      showToast("Excel 已请求保存，请确认文件存在后再交班", 6000);
+    } catch (_) {
+      delivery.phase = "share-failed";
+      openHandoverDialog();
+      showToast("无法保存 Excel，批次仍可继续修改", 6000);
+    }
+  }
+
+  async function confirmHandover() {
+    if (!pendingDeliveryIsCurrent()) { state.pendingDelivery = null; if (ui.handoverDialog.open) ui.handoverDialog.close(); showToast("交班 Excel 已失效，请重新生成", 5000); return; }
+    const delivery = state.pendingDelivery;
+    if (delivery.phase !== "shared" && delivery.phase !== "download") { showToast("请先发送或保存 Excel", 5000); return; }
+    if (!confirm("请确认 Excel 已实际发送给汇总人或已保存到可发送的位置。确认后本批新增会被锁定。")) return;
+    state.batch.exportRevision = (state.batch.exportRevision || 0) + 1;
+    state.batch.exportedAt = new Date().toISOString();
+    state.batch.locked = true;
+    state.batch.lastExportFile = delivery.filename;
+    await FqcDb.saveBatch(state.batch);
+    await audit("确认交班", "", `${delivery.filename} | ${delivery.phase}`);
+    state.pendingDelivery = null;
+    ui.handoverDialog.close();
+    updateBatchLabel();
+    renderRecords();
+    showToast("已确认交班，批次已锁定", 5000);
   }
 
   function optionFill(select, values) {
@@ -411,6 +517,7 @@
       if (!existing && state.records.length >= MAX_RECORDS) throw new Error(`每批最多${MAX_RECORDS}条，请先导出并开始新批次`);
       const record = recordFromForm(batch, existing);
       await FqcDb.saveRecord(record);
+      invalidatePendingDelivery();
       for (const photo of state.pendingPhotos) {
         photo.recordId = record.id;
         photo.batchId = batch.id;
@@ -461,6 +568,7 @@
     record.voidReason = reason.trim();
     record.updatedAt = record.voidedAt;
     await FqcDb.saveRecord(record);
+    invalidatePendingDelivery();
     await audit("作废记录", record.id, reason.trim());
     state.records = await FqcDb.recordsForBatch(state.batch.id);
     renderRecords();
@@ -472,6 +580,7 @@
     record.restoredAt = new Date().toISOString();
     record.updatedAt = record.restoredAt;
     await FqcDb.saveRecord(record);
+    invalidatePendingDelivery();
     await audit("恢复记录", record.id, "");
     state.records = await FqcDb.recordsForBatch(state.batch.id);
     renderRecords();
@@ -547,6 +656,7 @@
   }
 
   async function loadHistoryBatch(batchId) {
+    state.pendingDelivery = null;
     if (state.editingId || state.pendingPhotos.length || ui.productSearch.value.trim()) {
       showToast("当前有未保存内容，请先保存或清空后再查看历史", 5000);
       return;
@@ -691,6 +801,7 @@
         record.feedbackAt = new Date().toISOString();
         record.updatedAt = record.feedbackAt;
         await FqcDb.saveRecord(record);
+        invalidatePendingDelivery();
         state.records = await FqcDb.recordsForBatch(state.batch.id);
         await audit("发起异常反馈", record.id, `说明图+照片${photos.length}张`);
         renderRecords();
@@ -712,6 +823,8 @@
 
   async function exportExcel() {
     if (!state.batch || !state.records.length) { showToast("本批暂无记录可导出"); return; }
+    if (pendingDeliveryIsCurrent()) { openHandoverDialog(); return; }
+    state.pendingDelivery = null;
     const active = state.records.filter(record=>record.status==="active");
     for (const record of active) {
       if (record.defectQty > 0 && !(await FqcDb.photosForRecord(record.id)).length) { showToast(`异常记录缺少照片：${record.productName}`); return; }
@@ -725,28 +838,20 @@
       for (const record of state.records) photosByRecord[record.id] = await FqcDb.photosForRecord(record.id);
       const audits = await FqcDb.auditsForBatch(state.batch.id);
       const blob = await FqcXlsx.build({batch:state.batch,records:state.records,photosByRecord,audits,master:state.master});
-      const filename = `终检记录_${state.batch.date.replace(/-/g,"")}_${state.batch.shift}_${state.batch.id}.xlsx`;
-      let delivery;
-      try {
-        delivery = await deliverWorkbook(blob, filename);
-      } catch (error) {
-        if (error && error.name === "AbortError") {
-          showToast("已取消交班发送，批次仍可继续修改", 5000);
-          return;
-        }
-        throw error;
-      }
-      state.batch.exportRevision = (state.batch.exportRevision || 0) + 1;
-      state.batch.exportedAt = new Date().toISOString();
-      state.batch.locked = true;
-      state.batch.lastExportFile = filename;
-      await FqcDb.saveBatch(state.batch);
-      await audit("交班导出", "", `${filename} | ${delivery}`);
-      updateBatchLabel();
-      renderRecords();
-      showToast(delivery === "shared" ? "已打开系统分享，请选择微信发送给汇总人" : "Excel已下载，请发送给汇总人", 5000);
-    } catch (error) { showToast(`导出失败：${error.message || error}`, 5000); }
-    finally { button.disabled=false; button.innerHTML='<i data-lucide="file-down"></i>交班导出'; iconRefresh(); }
+      const safeBatchId = state.batch.id.replace(/[^A-Za-z0-9_-]/g, "_");
+      const filename = `FQC_${state.batch.date.replace(/-/g, "")}_D_${safeBatchId}.xlsx`;
+      state.pendingDelivery = {batchId:state.batch.id, blob, filename, signature:handoverSignature(), phase:"ready", createdAt:new Date().toISOString()};
+      await audit("生成交班Excel", "", `${filename} | 待实际交班确认`);
+      openHandoverDialog();
+      showToast("Excel 已生成，尚未交班", 5000);
+    } catch (error) {
+      state.pendingDelivery = null;
+      showToast(`导出失败：${error.message || error}`, 5000);
+    } finally {
+      button.disabled=false;
+      button.innerHTML='<i data-lucide="file-down"></i>交班导出';
+      iconRefresh();
+    }
   }
 
   function formSnapshot() {
@@ -833,6 +938,11 @@
     $("newBatchButton").addEventListener("click",startNewBatch);
     $("historyButton").addEventListener("click",openHistory);
     $("exportButton").addEventListener("click",exportExcel);
+    ui.handoverShareButton.addEventListener("click",sharePendingWorkbook);
+    ui.handoverDownloadButton.addEventListener("click",downloadPendingWorkbook);
+    ui.handoverConfirmButton.addEventListener("click",confirmHandover);
+    $("closeHandoverButton").addEventListener("click",()=>ui.handoverDialog.close());
+    ui.handoverDialog.addEventListener("click",event=>{if(event.target===ui.handoverDialog)ui.handoverDialog.close();});
     ui.recordSearch.addEventListener("input",renderRecords); ui.recordFilter.addEventListener("change",renderRecords);
     ui.historySearch.addEventListener("input",()=>renderHistory().catch(error=>showToast(error.message)));
     ui.historyFilter.addEventListener("change",()=>renderHistory().catch(error=>showToast(error.message)));

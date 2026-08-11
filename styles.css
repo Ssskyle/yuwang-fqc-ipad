@@ -140,12 +140,21 @@ button svg { width: 18px; height: 18px; }
 .setup-panel img { border-radius: 8px; }
 .setup-panel h2 { margin: 14px 0 6px; }
 .setup-panel p { margin: 0 0 20px; color: var(--muted); }
-.photo-dialog, .settings-dialog, .history-dialog { padding: 0; border: 1px solid var(--line); border-radius: 8px; background: #fff; box-shadow: 0 18px 60px rgba(10,20,15,.24); }
-.photo-dialog::backdrop, .settings-dialog::backdrop, .history-dialog::backdrop { background: rgba(13,27,57,.55); }
+.photo-dialog, .settings-dialog, .history-dialog, .handover-dialog { padding: 0; border: 1px solid var(--line); border-radius: 8px; background: #fff; box-shadow: 0 18px 60px rgba(10,20,15,.24); }
+.photo-dialog::backdrop, .settings-dialog::backdrop, .history-dialog::backdrop, .handover-dialog::backdrop { background: rgba(13,27,57,.55); }
 .photo-dialog { width: min(900px, 92vw); }
 .photo-dialog img { display: block; width: 100%; max-height: 72vh; object-fit: contain; background: #151a17; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; min-height: 54px; padding: 7px 12px 7px 16px; border-bottom: 1px solid var(--line); }
 .settings-dialog { width: min(620px, 92vw); }
+.handover-dialog { width: min(520px, 92vw); }
+.handover-content { padding: 18px; }
+.handover-message { margin: 0 0 14px; color: var(--ink); font-size: 16px; line-height: 1.55; }
+.handover-file-label { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
+.handover-file { display: block; padding: 10px; border: 1px solid var(--line); border-radius: 5px; background: #f5f7f6; color: var(--green); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
+.handover-actions { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px; margin-top: 16px; }
+.handover-actions button, .handover-confirm { min-height: 48px; }
+.handover-confirm { width: 100%; margin-top: 10px; }
+.handover-note { margin: 13px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .history-dialog { width: min(880px, 92vw); max-height: 82vh; }
 .history-tools { display: grid; grid-template-columns: minmax(0, 1fr) 120px auto; gap: 8px; align-items: center; padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
 .history-tools select { min-height: 42px; padding: 8px 10px; border: 1px solid #bfc8d8; border-radius: 6px; background: #fff; color: var(--ink); font-size: 16px; }
@@ -182,6 +191,7 @@ button svg { width: 18px; height: 18px; }
   .settings-content section { grid-template-columns: 1fr; }
   .settings-actions { flex-wrap: wrap; }
   .history-tools { grid-template-columns: 1fr; }
+  .handover-actions { grid-template-columns: 1fr; }
   .history-card button { grid-column: 2; }
 }
 
